@@ -40,6 +40,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 import psycopg
+from urllib.parse import urlparse, parse_qs
 
 load_dotenv()
 
@@ -112,24 +113,64 @@ def set_setting(key: str, value: str):
 
 def get_youtube_service():
     creds = None
-    token_env = os.environ.get("YOUTUBE_TOKEN", "")
-    if token_env.strip().startswith("{"):
-        creds = Credentials.from_authorized_user_info(json.loads(token_env), SCOPES)
+    # token saved by /authcode (database) wins over env var and file
+    token_json = get_setting("youtube_token", "") or os.environ.get("YOUTUBE_TOKEN", "")
+    if token_json.strip().startswith("{"):
+        creds = Credentials.from_authorized_user_info(json.loads(token_json), SCOPES)
     elif os.path.exists(YOUTUBE_TOKEN_FILE):
         creds = Credentials.from_authorized_user_file(YOUTUBE_TOKEN_FILE, SCOPES)
 
-    if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-        if token_env.strip().startswith("{"):
-            os.environ["YOUTUBE_TOKEN"] = creds.to_json()
-        else:
-            with open(YOUTUBE_TOKEN_FILE, "w") as f:
-                f.write(creds.to_json())
+    if creds and creds.refresh_token and not creds.valid:
+        try:
+            creds.refresh(Request())
+        except Exception as e:
+            raise RuntimeError(f"YouTube login expired. Send /auth ({e})")
+        set_setting("youtube_token", creds.to_json())
 
     if not creds or not creds.valid:
-        raise RuntimeError("YouTube not authorized.")
+        raise RuntimeError("YouTube not authorized. Send /auth")
 
     return build("youtube", "v3", credentials=creds)
+
+
+async def cmd_auth(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    try:
+        raw = YOUTUBE_CLIENT_SECRET.strip()
+        if not raw.startswith("{"):
+            with open(raw) as f:
+                raw = f.read()
+        flow = InstalledAppFlow.from_client_config(
+            json.loads(raw), SCOPES, redirect_uri="http://localhost:8080/")
+        url, _ = flow.authorization_url(access_type="offline", prompt="consent")
+    except Exception as e:
+        await update.message.reply_text(f"❌ YOUTUBE_CLIENT_SECRET problem:\n{e}")
+        return
+    ctx.user_data["flow"] = flow
+    await update.message.reply_text(
+        f"1. Open this link and sign in:\n{url}\n\n"
+        "2. The last page will not load. That is normal.\n"
+        "3. Copy its full address and send:\n/authcode <address>")
+
+
+async def cmd_authcode(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    flow = ctx.user_data.get("flow")
+    if not flow or not ctx.args:
+        await update.message.reply_text("Send /auth first, then /authcode <address>")
+        return
+    text = ctx.args[0]
+    code = parse_qs(urlparse(text).query).get("code", [text])[0]
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, lambda: flow.fetch_token(code=code))
+        set_setting("youtube_token", flow.credentials.to_json())
+    except Exception as e:
+        await update.message.reply_text(f"❌ Login failed. Send /auth and try again.\n{e}")
+        return
+    ctx.user_data.pop("flow", None)
+    await update.message.reply_text("✅ YouTube connected! Now send /quotenow")
 
 
 # ── Download from YouTube URL ─────────────────────────────────────────────────
@@ -699,6 +740,8 @@ async def run():
     tg_app.add_handler(CommandHandler("removesource", cmd_remove_source))
     tg_app.add_handler(CommandHandler("settime", cmd_set_time))
     tg_app.add_handler(CommandHandler("autorepost", cmd_autorepost))
+    tg_app.add_handler(CommandHandler("auth", cmd_auth))
+    tg_app.add_handler(CommandHandler("authcode", cmd_authcode))
     tg_app.add_handler(conv)
     quote_feature.register(tg_app, deps)
 
