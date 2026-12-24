@@ -138,11 +138,22 @@ async def cmd_auth(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     try:
         raw = YOUTUBE_CLIENT_SECRET.strip()
-        if not raw.startswith("{"):
+        if not raw.startswith("{") and os.path.exists(raw):
             with open(raw) as f:
                 raw = f.read()
+        if raw.startswith("{"):
+            config = json.loads(raw)
+        else:
+            # no client file: reuse the client id/secret stored in YOUTUBE_TOKEN
+            old = json.loads(os.environ.get("YOUTUBE_TOKEN") or get_setting("youtube_token", "") or "{}")
+            config = {"installed": {
+                "client_id": old["client_id"],
+                "client_secret": old["client_secret"],
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }}
         flow = InstalledAppFlow.from_client_config(
-            json.loads(raw), SCOPES, redirect_uri="http://localhost:8080/")
+            config, SCOPES, redirect_uri="http://localhost:8080/")
         url, _ = flow.authorization_url(access_type="offline", prompt="consent")
     except Exception as e:
         await update.message.reply_text(f"❌ YOUTUBE_CLIENT_SECRET problem:\n{e}")
