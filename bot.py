@@ -44,6 +44,7 @@ from urllib.parse import urlparse, parse_qs
 
 load_dotenv()
 
+import book_feature
 import quote_feature  # after load_dotenv so QUOTE_* settings in .env are seen
 
 logging.basicConfig(level=logging.INFO)
@@ -755,6 +756,7 @@ async def run():
     tg_app.add_handler(CommandHandler("authcode", cmd_authcode))
     tg_app.add_handler(conv)
     quote_feature.register(tg_app, deps)
+    book_feature.register(tg_app, deps)
 
     async with tg_app:
         await tg_app.start()
@@ -763,6 +765,7 @@ async def run():
             asyncio.create_task(scheduler_loop(tg_app.bot)),
             asyncio.create_task(auto_repost_loop(tg_app.bot)),
             asyncio.create_task(quote_feature.quote_loop(tg_app.bot, deps)),
+            asyncio.create_task(book_feature.book_loop(tg_app.bot, deps)),
             asyncio.create_task(self_ping_loop()),
         ]
         await asyncio.Event().wait()
